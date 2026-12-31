@@ -444,6 +444,12 @@ try {
             })(data);
             console.log("[jingdrive] launch keys: " + Object.keys(data).join(","));
             console.log("[jingdrive] version=" + data.version + " apiBaseUrl=" + data.apiBaseUrl);
+            // 1.8.3 新增的安全开关：httpsBootstrapEnabled 会无视 apiBaseUrl 强制走 https，
+            // 再叠加 App Attest / secureTransport，MitM 证书被拒后数据加载失败。
+            // 旧版伪造数据没有这些字段（默认关）所以能用，这里显式关掉。
+            data.httpsBootstrapEnabled = false;
+            data.appAttestEnabled = false;
+            data.secureTransportEnabled = false;
             data.planRouteNeedVip = false;
             data.allowLongPlanCount = 999;
             data.allowUseCountForNotVip = 999;
