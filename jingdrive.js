@@ -290,110 +290,156 @@ const AES = (() => {
         return base64(output);
     }
 
+
+    const INV_SBOX = new Array(256);
+    for (let i = 0; i < 256; i++) INV_SBOX[SBOX[i]] = i;
+
+    function gfMul(a, b) {
+        let r = 0;
+        while (b) {
+            if (b & 1) r ^= a;
+            a = xtime(a);
+            b >>= 1;
+        }
+        return r & 0xff;
+    }
+
+    function invSubBytes(state) {
+        for (let i = 0; i < 16; i++) state[i] = INV_SBOX[state[i]];
+    }
+
+    function invShiftRows(state) {
+        const t = state.slice();
+        state[0]=t[0]; state[4]=t[4]; state[8]=t[8]; state[12]=t[12];
+        state[1]=t[13]; state[5]=t[1]; state[9]=t[5]; state[13]=t[9];
+        state[2]=t[10]; state[6]=t[14]; state[10]=t[2]; state[14]=t[6];
+        state[3]=t[7]; state[7]=t[11]; state[11]=t[15]; state[15]=t[3];
+    }
+
+    function invMixColumns(state) {
+        for (let c = 0; c < 4; c++) {
+            const i = c * 4;
+            const a=state[i], b=state[i+1], c2=state[i+2], d=state[i+3];
+            state[i]   = gfMul(a,14) ^ gfMul(b,11) ^ gfMul(c2,13) ^ gfMul(d,9);
+            state[i+1] = gfMul(a,9)  ^ gfMul(b,14) ^ gfMul(c2,11) ^ gfMul(d,13);
+            state[i+2] = gfMul(a,13) ^ gfMul(b,9)  ^ gfMul(c2,14) ^ gfMul(d,11);
+            state[i+3] = gfMul(a,11) ^ gfMul(b,13) ^ gfMul(c2,9)  ^ gfMul(d,14);
+        }
+    }
+
+    function decryptBlock(input, roundKeys) {
+        const state = new Uint8Array(input);
+        addRoundKey(state, roundKeys, 10);
+        for (let round = 9; round >= 1; round--) {
+            invShiftRows(state);
+            invSubBytes(state);
+            addRoundKey(state, roundKeys, round);
+            invMixColumns(state);
+        }
+        invShiftRows(state);
+        invSubBytes(state);
+        addRoundKey(state, roundKeys, 0);
+        return state;
+    }
+
+    function base64Decode(str) {
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const clean = str.replace(/[^A-Za-z0-9+/=]/g, "");
+        const out = [];
+        for (let i = 0; i < clean.length; i += 4) {
+            const a = chars.indexOf(clean[i]);
+            const b = chars.indexOf(clean[i+1]);
+            const c = clean[i+2] === "=" ? -1 : chars.indexOf(clean[i+2]);
+            const d = clean[i+3] === "=" ? -1 : chars.indexOf(clean[i+3]);
+            out.push(((a << 2) | (b >> 4)) & 0xff);
+            if (c >= 0) out.push((((b & 15) << 4) | (c >> 2)) & 0xff);
+            if (d >= 0) out.push((((c & 3) << 6) | d) & 0xff);
+        }
+        return out;
+    }
+
+    function utf8Decode(bytes) {
+        let result = "";
+        let i = 0;
+        while (i < bytes.length) {
+            const b = bytes[i];
+            if (b < 0x80) { result += String.fromCharCode(b); i += 1; }
+            else if ((b & 0xe0) === 0xc0) {
+                result += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i+1] & 0x3f));
+                i += 2;
+            } else if ((b & 0xf0) === 0xe0) {
+                result += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i+1] & 0x3f) << 6) | (bytes[i+2] & 0x3f));
+                i += 3;
+            } else {
+                const cp = ((b & 0x07) << 18) | ((bytes[i+1] & 0x3f) << 12) | ((bytes[i+2] & 0x3f) << 6) | (bytes[i+3] & 0x3f);
+                result += String.fromCodePoint(cp);
+                i += 4;
+            }
+        }
+        return result;
+    }
+
+    function decryptCBC(base64Text, keyText, ivText) {
+        const data = base64Decode(base64Text);
+        const key = utf8(keyText);
+        const iv = utf8(ivText);
+        if (key.length !== 16 || iv.length !== 16) throw new Error("Key/IV must be 16 bytes");
+        if (data.length === 0 || data.length % 16 !== 0) throw new Error("Invalid ciphertext length");
+        const roundKeys = expandKey(key);
+        let previous = iv.slice();
+        const output = [];
+        for (let offset = 0; offset < data.length; offset += 16) {
+            const block = data.slice(offset, offset + 16);
+            const decrypted = decryptBlock(block, roundKeys);
+            for (let i = 0; i < 16; i++) output.push(decrypted[i] ^ previous[i]);
+            previous = block;
+        }
+        const pad = output[output.length - 1];
+        if (pad < 1 || pad > 16) throw new Error("Invalid PKCS#7 padding");
+        return utf8Decode(output.slice(0, output.length - pad));
+    }
+
     return {
-        encryptCBC
+        encryptCBC,
+        decryptCBC
     };
 })();
 
 // ==================== 2. 业务逻辑处理 ====================
+// 原则：解密服务器真实返回，只改 VIP 相关字段，其余（包括版本号）原样保留。
+// 解析或解密失败时直接放行原始响应，App 至少能正常使用，不再伪造整份数据。
 const url = $request.url || "";
 const KEY = "1234567890123456";
 const IV  = "1234567890123456";
 
-function encryptAES(text) {
-    try {
-        return AES.encryptCBC(text, KEY, IV);
-    } catch (e) {
-        console.log("[jingdrive] AES error: " + e);
-        return null;
-    }
-}
+try {
+    const outer = JSON.parse($response.body);
+    const wasEncrypted = typeof outer.data === "string";
+    const data = wasEncrypted
+        ? JSON.parse(AES.decryptCBC(outer.data, KEY, IV))
+        : outer.data;
 
-function makeResponse(data) {
-    const plaintext = JSON.stringify(data);
-    const encrypted = encryptAES(plaintext);
-    if (!encrypted) {
-        console.log("[jingdrive] encryption failed");
+    if (!data || typeof data !== "object") {
         $done({});
-        return null;
+    } else {
+        if (url.includes("/user_info")) {
+            data.status = 1;
+            data.vipExpiresDate = "4102415999000";
+            data.isNewer = false;
+        } else if (url.includes("/app/launch")) {
+            data.planRouteNeedVip = false;
+            data.allowLongPlanCount = 999;
+            data.allowUseCountForNotVip = 999;
+        } else {
+            $done({});
+        }
+
+        outer.data = wasEncrypted
+            ? AES.encryptCBC(JSON.stringify(data), KEY, IV)
+            : data;
+        $done({ body: JSON.stringify(outer) });
     }
-
-    return {
-        body: JSON.stringify({
-            code: 200,
-            message: "请求成功",
-            data: encrypted
-        })
-    };
-}
-
-// ------------------------------------------------
-// 路由分发
-// ------------------------------------------------
-if (url.includes("/user_info")) {
-    const data = {
-        code: 200,
-        status: 1,
-        vipExpiresDate: "4102415999000",
-        reward_amount: 0,
-        isNewer: false
-    };
-    const result = makeResponse(data);
-    $done(result ? result : {});
-} else if (url.includes("/app/launch")) {
-    const data = {
-	    checkProvince: false,
-	    needCheckProvince: false,
-	    supportProvince: [
-	        "北京市",
-	        "天津市",
-	        "河北省"
-	    ],
-	    displayPoint: true,
-	    useAvoid: true,
-	    version: "1.8.1",
-	    newerVersionArray: [
-	        "1.7.9",
-	        "1.8.1"
-	    ],
-	    apiBaseUrl: "http://api.jingdrive.cn/",
-	    mediaBaseUrl: "http://media.jingdrive.cn/",
-	    allPointUrl: "points",
-	    rangePolygonUrl: "rangePolygon",
-	    entranceAndExitUrl: "entrance_exit",
-	    limitedRuleUrl: "limited_rule",
-	    wxPayUrl: "wx/prepay",
-	    wxCheckOrderUrl: "wx/checkOrder",
-	    buyIdentifiers: "buy_identifiers",
-	    inBuyUrl: "in_buy",
-	    inBuyCopyUrl: "in_buy_copy",
-	    freeTicketUrl: "free_ticket",
-	    userInfoUrl: "user_info",
-	    appStartUrl: "app_start",
-	    serverConnectUrl: "server_connect",
-	    needInfoUrl: "need_info",
-	    commentUrl: "point/getComment",
-	    longPlanRouteUrl: "planRoute",
-	    rewardInfoUrl: "getRewardInfo",
-	    exchangeRewardUrl: "exchangeReward",
-	    pushAliasUrl: "push/alias",
-	    planRecordSave: "planRecord/save",
-	    planRecordInvalid: "planRecord/invalided",
-	    planRecordDeleteBatch: "planRecord/delete/batch",
-	    planRecordCollect: "planRecord/collect",
-	    planRecordMerge: "planRecord/merge",
-	    planRecordGet: "planRecord/get",
-	    planRecordCopy: "planRecord/copy",
-	    planRecordRadarAlert: "planRecord/radarAlert",
-	    allowBuyVipYear: true,
-	    allowShowWxPay: true,
-	    allowWatchRewardVideo: true,
-	    planRouteNeedVip: false,
-	    allowLongPlanCount: 999,
-	    allowUseCountForNotVip: 999
-	};
-    const result = makeResponse(data);
-    $done(result ? result : {});
-} else {
+} catch (e) {
+    console.log("[jingdrive] passthrough, reason: " + e);
     $done({});
 }
