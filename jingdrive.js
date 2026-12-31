@@ -430,8 +430,20 @@ try {
             // 服务器返回的 apiBaseUrl 是 https，App 对 api.jingdrive.cn 做了证书校验，
             // QX 的 MitM 证书会被拒（日志 mitm_error_code -9806），后续请求全部失败。
             // 保持旧版行为，把接口地址压回 http，脚本才能持续生效。
-            if (data.apiBaseUrl) data.apiBaseUrl = "http://api.jingdrive.cn/";
-            if (data.mediaBaseUrl) data.mediaBaseUrl = "http://media.jingdrive.cn/";
+            // 1.8.3 可能换了字段名，递归把所有 jingdrive 的 https 地址压回 http
+            (function downgrade(obj) {
+                for (const k in obj) {
+                    if (typeof obj[k] === "string") {
+                        obj[k] = obj[k]
+                            .replace("https://api.jingdrive.cn", "http://api.jingdrive.cn")
+                            .replace("https://media.jingdrive.cn", "http://media.jingdrive.cn");
+                    } else if (obj[k] && typeof obj[k] === "object") {
+                        downgrade(obj[k]);
+                    }
+                }
+            })(data);
+            console.log("[jingdrive] launch keys: " + Object.keys(data).join(","));
+            console.log("[jingdrive] version=" + data.version + " apiBaseUrl=" + data.apiBaseUrl);
             data.planRouteNeedVip = false;
             data.allowLongPlanCount = 999;
             data.allowUseCountForNotVip = 999;
