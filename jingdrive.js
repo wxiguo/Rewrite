@@ -427,6 +427,11 @@ try {
             data.vipExpiresDate = "4102415999000";
             data.isNewer = false;
         } else if (url.includes("/app/launch")) {
+            // 服务器返回的 apiBaseUrl 是 https，App 对 api.jingdrive.cn 做了证书校验，
+            // QX 的 MitM 证书会被拒（日志 mitm_error_code -9806），后续请求全部失败。
+            // 保持旧版行为，把接口地址压回 http，脚本才能持续生效。
+            if (data.apiBaseUrl) data.apiBaseUrl = "http://api.jingdrive.cn/";
+            if (data.mediaBaseUrl) data.mediaBaseUrl = "http://media.jingdrive.cn/";
             data.planRouteNeedVip = false;
             data.allowLongPlanCount = 999;
             data.allowUseCountForNotVip = 999;
